@@ -1954,65 +1954,120 @@ const HANDLERS = {
   },
 
   // ─── database ──────────────────────────────────────────────
-  // Read-only access to the ACTIVE project's own databases. The server
-  // resolves the database name against this project's config and applies
-  // tenant isolation — you can only ever reach your own project's data.
+  // The ACTIVE project's databases, with app.db's own API: each subcommand is the app.db method
+  // of the same name, run by the framework exactly like `app.db.use(name, true)` in a server
+  // function (same tables, addon ones included; schema validation, triggers, cache). Isolation,
+  // roles and the write log are enforced server-side. Docs: `cm64 learn database`.
   async database() {
-    const sub = (subArgs[0] || 'list').toLowerCase();
+    const sub = (subArgs[0] || 'list');
+    const SUBS = {
+      list: 'list', ls: 'list',
+      fetch: 'fetch', query: 'fetch', find: 'fetch',
+      count: 'count',
+      get: 'getById', getbyid: 'getById',
+      search: 'search',
+      add: 'add', create: 'add',
+      update: 'update',
+      delete: 'delete', deletebyid: 'delete', remove: 'delete', rm: 'delete',
+    };
+    const op = SUBS[sub.toLowerCase()];
+    if (!op) die(`Unknown database subcommand: ${sub}\n  Usage: cm64 database <list|fetch|count|get|search|add|update|delete>  (cm64 help database)`);
 
-    switch (sub) {
-      case 'list':
-      case 'ls': {
-        const result = await callCLI('database_list', {});
-        outputResult(result);
-        return;
+    const parseJson = (raw, flag) => {
+      try { return JSON.parse(raw); } catch (e) { die(`${flag} is not valid JSON: ${e.message}`); }
+    };
+
+    // Filters: --filter k=v (repeatable, exact match; v is a string, true/false are booleans)
+    // and/or --filters '<json>' (the app.db filter object: numbers, null, {"n":{"$gt":1}}…).
+    const readFilters = () => {
+      const filters = {};
+      const rawJson = getFlag(['--filters', '--where'], true);
+      if (rawJson) Object.assign(filters, parseJson(rawJson, '--filters'));
+      for (const [k, v] of Object.entries(parseFilters(['--filter']))) {
+        if (v === 'true') filters[k] = true;
+        else if (v === 'false') filters[k] = false;
+        else filters[k] = v;
       }
+      return Object.keys(filters).length ? filters : undefined;
+    };
 
-      case 'query':
-      case 'find': {
-        const name = subArgs[1];
-        if (!name) die('Usage: cm64 database query <name> [--search x] [--filter k=v] [--sort f] [--order asc|desc] [--page n] [--limit n]');
-        const search = getFlag(['--search', '-s'], true);
-        const sort = getFlag(['--sort'], true);
-        const order = getFlag(['--order'], true);
-        const page = getFlag(['--page', '-p'], true);
-        const limit = getFlag(['--limit', '-n'], true);
-        const filter = parseFilters(['--filter']);
-
-        const result = await callCLI('database_query', {
-          name, search, sort, order,
-          filter: Object.keys(filter).length ? filter : undefined,
-          page: page ? parseInt(page) : undefined,
-          limit: limit ? parseInt(limit) : undefined,
-        });
-        outputResult(result);
-        return;
+    // Data: --data '<json>' or -f file.json
+    const readData = () => {
+      const raw = getFlag(['--data', '-d'], true);
+      const file = getFlag(['-f', '--file'], true);
+      if (raw && file) die('Use --data or -f, not both');
+      if (file) {
+        if (!existsSync(file)) die(`File not found: ${file}`);
+        return parseJson(readFileSync(file, 'utf-8'), file);
       }
+      if (raw) return parseJson(raw, '--data');
+      return undefined;
+    };
 
-      case 'get': {
-        const name = subArgs[1];
-        const id = subArgs[2];
-        if (!name || !id) die('Usage: cm64 database get <name> <id>');
-        const result = await callCLI('database_get', { name, id });
-        outputResult(result);
-        return;
+    // --sort '{"field":"desc"}' or --sort field [--order asc|desc]
+    const readSort = () => {
+      const raw = getFlag(['--sort'], true);
+      const order = getFlag(['--order'], true);
+      if (!raw) return undefined;
+      if (raw.trim().startsWith('{')) return parseJson(raw, '--sort');
+      return { [raw]: order === 'desc' ? 'desc' : 'asc' };
+    };
+
+    const request = { op };
+    if (op !== 'list') {
+      request.filters = readFilters();
+      request.sort = readSort();
+      const limit = getFlag(['--limit', '-n'], true);
+      const skip = getFlag(['--skip'], true);
+      const page = getFlag(['--page', '-p'], true);
+      if (limit) request.limit = parseInt(limit, 10);
+      if (skip) request.skip = parseInt(skip, 10);
+      if (page && !skip) request.skip = (Math.max(parseInt(page, 10) || 1, 1) - 1) * (request.limit || 25);
+      request.data = readData();
+      request.confirm = getFlag(['--yes', '-y']) === true;
+      const legacySearch = getFlag(['--search', '-s'], true);
+
+      // Positionals, read after the flags are consumed: <name> [<id>|<term>]
+      const pos = argv.slice(2);
+      request.database = pos[0];
+      if (!request.database) die(`Usage: cm64 database ${sub} <name> …  (cm64 database list shows the names)`);
+      if (op === 'getById') {
+        request.id = pos[1];
+        if (!request.id) die('Usage: cm64 database get <name> <id>');
+      } else if (op === 'update' || op === 'delete') {
+        if (pos[1]) request.id = pos[1];
+        if (!request.id && !request.filters) die(`Usage: cm64 database ${sub} <name> <id> | --filter k=v …${op === 'update' ? ' --data \'{…}\'' : ''}`);
+      } else if (op === 'search') {
+        request.term = pos.slice(1).join(' ') || legacySearch;
+        if (!request.term) die('Usage: cm64 database search <name> <term> [--limit n] [--filter k=v]');
+      } else if (op === 'fetch' && legacySearch) {
+        request.op = 'search';
+        request.term = legacySearch;
       }
-
-      case 'count': {
-        const name = subArgs[1];
-        if (!name) die('Usage: cm64 database count <name> [--filter k=v]');
-        const filter = parseFilters(['--filter']);
-        const result = await callCLI('database_count', {
-          name,
-          filter: Object.keys(filter).length ? filter : undefined,
-        });
-        outputResult(result);
-        return;
+      if ((op === 'add' || op === 'update') && request.data === undefined) {
+        die(`Usage: cm64 database ${sub} <name>${op === 'update' ? ' <id>' : ''} --data '{"field":"value"}'  (or -f file.json)`);
       }
-
-      default:
-        die(`Unknown database subcommand: ${sub}\n  Usage: cm64 database <list|query|get|count>`);
     }
+
+    let result = await callCLI('database_op', request);
+    // A studio from before 2.6 has no database_op: reads fall back to its old read-only commands.
+    if (result.ok === false && /Unknown command: database_op/.test(result.error || '')) {
+      const legacy = {
+        list: ['database_list', {}],
+        fetch: ['database_query', { name: request.database, filter: request.filters, limit: request.limit }],
+        search: ['database_query', { name: request.database, search: request.term, filter: request.filters, limit: request.limit }],
+        getById: ['database_get', { name: request.database, id: request.id }],
+        count: ['database_count', { name: request.database, filter: request.filters }],
+      }[request.op];
+      if (!legacy) die('This CM64 server does not support database writes yet (needs the studio update).');
+      result = await callCLI(legacy[0], legacy[1]);
+    }
+    if (!jsonOutput && result.ok !== false && result.data?.dryRun && result.data.matched > 0) {
+      outputResult(result);
+      process.exitCode = 2; // a dry-run changed nothing: scripts can tell
+      return;
+    }
+    outputResult(result);
   },
 
   // ─── upload (asset) ────────────────────────────────────────
@@ -2155,10 +2210,13 @@ DATA
   cm64 analytics [--days 7]       Site traffic: views, visitors, top pages, referrers
   cm64 payments [--status x]      One-time payments from functions: status, amount, handler errors
   cm64 debug [--pattern x]        Server-side function logs
-  cm64 database                   List this project's databases (read-only)
-  cm64 database query <name>      Read docs (--search, --filter k=v, --page, --limit)
-  cm64 database get <name> <id>   Fetch one document by id
+  cm64 database                   List this project's databases (id = app.db.use name)
+  cm64 database fetch <name>      Read docs (--filter k=v, --filters json, --sort, --limit, --skip)
+  cm64 database get <name> <id>   One document (app.db getById)
   cm64 database count <name>      Count documents (--filter k=v)
+  cm64 database add <name>        Add a document (--data json | -f file.json)
+  cm64 database update <name> <id|--filter k=v> --data json   (several docs → --yes)
+  cm64 database delete <name> <id|--filter k=v>  Dry-run unless --yes
 
 SETUP
   cm64 register                   Create account
@@ -2297,7 +2355,7 @@ const SUBCOMMAND_HELP = {
   payments:   'Usage: cm64 payments [--limit <n>] [--status <s>] [--days <n>] [--test]\n  One-time checkouts created by the project\'s functions (app.billing.checkout), newest first:\n  status (open · succeeded · failed · expired · refunded), amount, provider, buyer, the function\n  and reference, and whether the handler took the payment (⚠ = it failed and the provider is\n  retrying). --test includes test-mode checkouts. See: cm64 learn payments',
   analytics:  'Usage: cm64 analytics [--days <n>] [--limit <n>] [--event <e>]\n  Site traffic for the active project (default last 30 days, UTC): page views, unique\n  visitors, live visitors (5 min), daily trend, top pages, referrers, devices/browsers/OS,\n  not-found hits and custom events. --limit caps the top lists (default 10).\n  --event <name> drills into one event type (e.g. a custom app.analytics.track() event).',
   debug:      'Usage: cm64 debug [--pattern <p>] [--level <l>] [--function <name>] [--source function|component] [--limit <n>] [--since <date>]\n  View server-side function execution logs (app.log, errors, recommendations).',
-  database:   'Usage: cm64 database <list|query|get|count>\n  Read-only access to the ACTIVE project\'s own databases. Isolation is enforced server-side: a database name resolves against this project\'s config only, and local (jason) collections are tenant-prefixed — there is no way to reach another project\'s data.\n\n  cm64 database [list]                       List declared databases (name, type, collection).\n  cm64 database query <name> [flags]         Paginated read. Flags:\n      --search <x>        cross-field regex search\n      --filter <k=v>      exact-match filter (repeatable)\n      --sort <field>      sort field (default _id)\n      --order asc|desc    sort direction (default asc)\n      --page <n>          page number (default 1)\n      --limit <n>         page size (default 25, max 100)\n  cm64 database get <name> <id>              Fetch one document by _id (or top-level id).\n  cm64 database count <name> [--filter k=v]  Count documents.',
+  database:   'Usage: cm64 database <list|fetch|count|get|search|add|update|delete> <name> ...\n  The ACTIVE project\'s databases with the app.db API: each subcommand is the app.db method of the same name, run by the framework like app.db.use(name, true) in a server function — same tables (addon ones too), schema validation, encryption, triggers and cache. Docs: cm64 learn database.\n  <name> is the database id (its file name, e.g. bc_availability_rules); the display name works too.\n\n  cm64 database [list]                          databases: id, type, name, read-only ones\n  cm64 database fetch <name> [filters] [--sort f --order desc | --sort json] [--limit n] [--skip n]\n                                                = app.db.use(name).fetch({ filters, sort, limit, skip })  (aliases: query, find)\n  cm64 database count <name> [filters]          = .count(filters)\n  cm64 database get <name> <id>                 = .getById(id)\n  cm64 database search <name> <term> [--limit n] [filters]   = .search(term, limit, filters)\n  cm64 database add <name> --data json          = .add(data)          (or -f file.json)\n  cm64 database update <name> <id> --data json  = .update(id, data)\n  cm64 database update <name> [filters] --data json [--yes]   = .update(id, data) for each match\n  cm64 database delete <name> <id> [--yes]      = .delete(id)\n  cm64 database delete <name> [filters] [--yes]\n\n  Filters: --filter k=v (repeatable, exact match; true/false are booleans) and/or --filters json\n           (the app.db filter object: {\"n\":{\"$gt\":1}}, {\"status\":{\"$in\":[\"a\",\"b\"]}}; $where/$expr/$function refused).\n  Safety: delete — and any update matching more than one document — is a DRY RUN without --yes:\n          it shows how many documents it would touch and changes nothing (exit code 2).\n          Writes need owner/admin on the project; users, sessions, auth, tokens, billing and tables\n          with encrypted fields (bc_connections) are read-only. Every write is logged server-side.\n          Reads mask encrypted fields. Max 100 docs per fetch, 500 per bulk write.',
 };
 
 // ── Main ─────────────────────────────────────────────────────

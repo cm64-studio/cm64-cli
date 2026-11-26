@@ -123,10 +123,13 @@ cm64 edit page/home --old '"title": "Old"' --new '"title": "New"'
 | `cm64 analytics [--days 7]` | Site traffic: views, unique visitors, live, top pages, referrers, devices, 404s, custom events (`--limit`, `--event <name>`) |
 | `cm64 payments [--status s]` | One-time payments from functions (`app.billing.checkout`): status, amount, handler failures (`--days`, `--limit`, `--test`). How to sell: `cm64 learn payments` |
 | `cm64 debug [--pattern x]` | Logs (`--level`, `--limit`, `--since`) |
-| `cm64 database [list]` | List the project's declared databases (read-only) |
-| `cm64 database query <name>` | Read docs (`--search`, `--filter k=v`, `--sort`, `--order`, `--page`, `--limit`) |
-| `cm64 database get <name> <id>` | Fetch one document by id |
-| `cm64 database count <name>` | Count docs (`--filter k=v`) |
+| `cm64 database [list]` | The project's databases — the id is what `app.db.use()` takes (addon tables too, e.g. `bc_availability_rules`) |
+| `cm64 database fetch <name>` | `app.db.use(name).fetch()` — `--filter k=v`, `--filters json`, `--sort`, `--order`, `--limit`, `--skip` (aliases `query`, `find`) |
+| `cm64 database get <name> <id>` | `.getById(id)` |
+| `cm64 database count <name>` / `search <name> <term>` | `.count(filters)` / `.search(term, limit, filters)` |
+| `cm64 database add <name> --data json` | `.add(data)` (or `-f file.json`) |
+| `cm64 database update <name> <id> --data json` | `.update(id, data)`; by `--filter` → each match, `--yes` if more than one |
+| `cm64 database delete <name> <id> --yes` | `.delete(id)`; without `--yes` it's a dry-run (shows how many) |
 
 **Database access is read-only and project-scoped.** A `<name>` resolves only against the active project's own database config; local (`jason`) collections are tenant-prefixed server-side. You cannot reach another project's data — there is no raw-collection or connection-string override.
 

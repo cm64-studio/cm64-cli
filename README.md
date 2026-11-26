@@ -90,10 +90,15 @@ See [SKILL.md](./SKILL.md) for comprehensive AI model documentation.
 - `cm64 analytics [--days N] [--limit N] [--event e]` — Site traffic: page views, unique visitors, live visitors, top pages, referrers, devices, 404 hits, custom events
 - `cm64 payments [--status s] [--days N] [--limit N] [--test]` — One-time payments from the project's functions (`app.billing.checkout`): status, amount, provider, buyer, handler failures, totals
 - `cm64 debug [--function x] [--source function|component]` — Server-side function logs
-- `cm64 database [list]` — List the active project's declared databases (read-only)
-- `cm64 database query <name> [--search x] [--filter k=v] [--sort f] [--order asc|desc] [--page n] [--limit n]` — Paginated read of a database
-- `cm64 database get <name> <id>` — Fetch one document by id
-- `cm64 database count <name> [--filter k=v]` — Count documents
+- `cm64 database [list]` — The active project's databases: the id to use, type, display name, which ones are read-only
+- `cm64 database fetch <name> [--filter k=v] [--filters json] [--sort f --order desc] [--limit n] [--skip n]` — `app.db.use(name).fetch(...)` (aliases: `query`, `find`)
+- `cm64 database get <name> <id>` / `count <name>` / `search <name> <term>` — `getById`, `count`, `search`
+- `cm64 database add <name> --data json` / `update <name> <id> --data json` / `delete <name> <id> --yes` — `add`, `update`, `delete`
+
+  Same API as JasonJS's `app.db` (see `cm64 learn database`), run by the framework like `app.db.use(name, true)`:
+  same tables (addon ones too), schema validation, triggers, cache. `delete`, and any `update` by filter that matches
+  more than one document, is a dry-run without `--yes`. Writes need owner/admin on the project and are logged
+  server-side; users/sessions/auth/tokens/billing and tables with encrypted fields stay read-only.
 
 The `database` commands are **read-only** and **project-scoped**: a database name is resolved against the active project's own config, and local (`jason`) collections are tenant-prefixed server-side — you can only ever read your own project's data, never another project's.
 
